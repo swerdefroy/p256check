@@ -16,4 +16,7 @@ var messages = map[ErrorCode]string{
 	ErrLineTooLong:       "ligne trop longue",
 }
 
-const msgTooManyTargets = "trop de cibles : %d (maximum %d par lot)"
+const (
+	msgTooManyTargets = "trop de cibles : %d (maximum %d par lot)"
+	msgTooManyErrors  = "trop de lignes invalides (plus de %d)"
+)

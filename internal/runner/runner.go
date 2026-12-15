@@ -81,8 +81,15 @@ func (e *Env) Run(ctx context.Context, parsed input.Result, onSite func(report.S
 	return rep
 }
 
-// CheckOne fetches, resolves and evaluates a single target.
+// CheckOne fetches, resolves and evaluates a single target. The whole check,
+// AIA downloads included, is bounded by twice the fetch timeout.
 func (e *Env) CheckOne(ctx context.Context, t input.Target) report.Site {
+	timeout := e.Fetch.Timeout
+	if timeout <= 0 {
+		timeout = fetch.DefaultTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*timeout)
+	defer cancel()
 	s := report.Site{Line: t.Line, Input: t.Raw, Target: t.Address(), ServerName: t.ServerName}
 	start := time.Now()
 	res, err := fetch.Fetch(ctx, t, e.Fetch)

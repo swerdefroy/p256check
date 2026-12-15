@@ -14,5 +14,6 @@ const (
 	msgPossibleProxy       = "la chaîne vue est peut-être celle d'un proxy d'inspection TLS (pare-feu, antivirus, proxy d'entreprise) plutôt que celle du site"
 	msgConstrainedRoot     = "certificat %d (%s) : racine soumise à des contraintes dans Chrome (retrait progressif possible)"
 	msgAIAUnavailable      = "récupération AIA impossible : %s"
+	msgTruncated           = "le serveur a envoyé un nombre anormal de certificats : seuls les premiers ont été analysés"
 	msgOutsideCNSA         = "certificat %d (%s) : clé d'AC %s, en deçà de la recommandation CNSA 1.0 (%s) ; simple recommandation, sans effet sur la conformité"
 )

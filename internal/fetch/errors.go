@@ -19,7 +19,7 @@ var messages = map[ErrorKind]string{
 	KindConnect:  "connexion impossible",
 	KindTimeout:  "délai dépassé",
 	KindTLS:      "échec de la négociation TLS (le service ne parle peut-être pas TLS)",
-	KindBlocked:  "adresse cible refusée",
+	KindBlocked:  "adresse locale ou privée refusée (option --allow-private pour l'autoriser)",
 	KindCanceled: "analyse annulée",
 }
 

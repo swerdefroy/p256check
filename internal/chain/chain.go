@@ -17,8 +17,10 @@ import (
 const (
 	// DefaultMaxAIAFetches bounds AIA downloads per site (path depth via AIA).
 	DefaultMaxAIAFetches = 4
-	maxPathLen           = 10
-	maxURLsPerCert       = 2
+	// MaxPresented bounds the certificates analysed from one server.
+	MaxPresented   = 20
+	maxPathLen     = 10
+	maxURLsPerCert = 2
 )
 
 // Options configures Resolve.
@@ -47,6 +49,10 @@ func Resolve(ctx context.Context, presented []*x509.Certificate, store *roots.St
 	if store == nil {
 		store = roots.New(roots.Meta{})
 	}
+	truncated := len(presented) > MaxPresented
+	if truncated {
+		presented = presented[:MaxPresented]
+	}
 	if opts.MaxAIAFetches <= 0 {
 		opts.MaxAIAFetches = DefaultMaxAIAFetches
 	}
@@ -67,6 +73,7 @@ func Resolve(ctx context.Context, presented []*x509.Certificate, store *roots.St
 	ch.RootStatus = status
 	ch.AlternativePath = r.alternative
 	ch.AIAErrors = r.aiaErrors
+	ch.Truncated = truncated
 	for i := range ch.Certificates {
 		c := &ch.Certificates[i]
 		c.Source = r.sources[i]

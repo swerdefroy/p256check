@@ -10,12 +10,15 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"time"
 
 	"p256check/internal/chain"
 	"p256check/internal/fetch"
 	"p256check/internal/input"
+	"p256check/internal/netguard"
 	"p256check/internal/report"
 	"p256check/internal/roots"
 	"p256check/internal/rules"
@@ -45,6 +48,57 @@ func main() {
 	os.Exit(code)
 }
 
+// version is set at build time: -ldflags "-X main.version=v1.2.3".
+var version = "dev"
+
+// buildVersion returns the tool version, falling back to the VCS revision
+// recorded by the Go toolchain for development builds.
+func buildVersion() string {
+	if version != "dev" {
+		return version
+	}
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return version
+	}
+	var rev, dirty string
+	for _, kv := range info.Settings {
+		switch kv.Key {
+		case "vcs.revision":
+			rev = kv.Value
+		case "vcs.modified":
+			if kv.Value == "true" {
+				dirty = "+modifié"
+			}
+		}
+	}
+	if len(rev) > 7 {
+		rev = rev[:7]
+	}
+	if rev == "" {
+		return version
+	}
+	return version + " (" + rev + dirty + ")"
+}
+
+func runVersion(stdout, stderr io.Writer) int {
+	store, err := roots.Default()
+	if err != nil {
+		fmt.Fprintf(stderr, "racines Chrome intégrées illisibles : %v\n", err)
+		return exitUsage
+	}
+	cfg, err := rules.Default()
+	if err != nil {
+		fmt.Fprintf(stderr, "règles intégrées illisibles : %v\n", err)
+		return exitUsage
+	}
+	m := store.Meta
+	fmt.Fprintf(stdout, "p256check %s (%s, %s/%s)\n", buildVersion(), runtime.Version(), runtime.GOOS, runtime.GOARCH)
+	fmt.Fprintf(stdout, "Racines Chrome intégrées : version %d du %s (%d racines)\n", m.Version, m.FetchedAt, store.Len())
+	fmt.Fprintf(stdout, "Règles intégrées : échéance %s\n", cfg.Deadline.Format("2006-01-02"))
+	return exitOK
+}
+
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
@@ -55,6 +109,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return runCheck(ctx, args[1:], stdin, stdout, stderr)
 	case "serve":
 		return runServe(ctx, args[1:], stdout, stderr)
+	case "version", "--version":
+		return runVersion(stdout, stderr)
 	case "-h", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return exitOK
@@ -67,14 +123,17 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 const usage = `Usage :
   p256check check [--format json|csv|table] [--file urls.txt|-] [options] [url ...]
   p256check serve [--addr 127.0.0.1:8080] [options]
+  p256check version
 
 Options communes :
   --concurrency 8      connexions simultanées (1 à 64)
-  --timeout 10s        délai maximal par site
+  --timeout 10s        délai de connexion par site (analyse complète, AIA
+                       comprise, limitée au double)
   --max 500            nombre maximal de cibles par lot
   --rules rules.json   règles remplaçant les règles intégrées
   --roots dossier      racines Chrome produites par scripts/update_roots
   --no-aia             ne pas télécharger les intermédiaires manquants
+  --allow-private      autoriser les adresses locales et privées (refusées par défaut)
 
 Codes de sortie de check : 0 tout est conforme, 1 au moins un site non conforme,
 2 au moins un site à vérifier ou en erreur (et aucun non conforme), 3 erreur d'usage.
@@ -82,12 +141,13 @@ Codes de sortie de check : 0 tout est conforme, 1 au moins un site non conforme,
 
 // common holds the options shared by check and serve.
 type common struct {
-	concurrency int
-	timeout     time.Duration
-	max         int
-	rules       string
-	roots       string
-	noAIA       bool
+	concurrency  int
+	timeout      time.Duration
+	max          int
+	rules        string
+	roots        string
+	noAIA        bool
+	allowPrivate bool
 }
 
 func (c *common) register(fs *flag.FlagSet) {
@@ -97,6 +157,7 @@ func (c *common) register(fs *flag.FlagSet) {
 	fs.StringVar(&c.rules, "rules", "", "fichier de règles JSON remplaçant les règles intégrées")
 	fs.StringVar(&c.roots, "roots", "", "dossier de racines Chrome produit par scripts/update_roots")
 	fs.BoolVar(&c.noAIA, "no-aia", false, "ne pas télécharger les certificats intermédiaires manquants (AIA)")
+	fs.BoolVar(&c.allowPrivate, "allow-private", false, "autoriser les adresses locales et privées (cibles et AIA)")
 }
 
 // env validates the options and builds the shared check environment.
@@ -125,8 +186,11 @@ func (c *common) env(stderr io.Writer) (*runner.Env, error) {
 		Fetch:       fetch.Options{Timeout: c.timeout},
 		Concurrency: c.concurrency,
 	}
+	if !c.allowPrivate {
+		env.Fetch.Control = netguard.Control
+	}
 	if !c.noAIA {
-		env.Chain.Fetcher = chain.NewAIAFetcher(chain.AIAOptions{})
+		env.Chain.Fetcher = chain.NewAIAFetcher(chain.AIAOptions{AllowPrivate: c.allowPrivate})
 	}
 	return env, nil
 }

@@ -177,6 +177,10 @@ func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parsed, err := input.Parse(strings.NewReader(req.Targets), s.cfg.MaxTargets)
+	if errors.Is(err, input.ErrTooManyErrors) {
+		jsonError(w, http.StatusBadRequest, fmt.Sprintf(msgTooManyErrors, input.MaxLineErrors))
+		return
+	}
 	if err != nil {
 		jsonError(w, http.StatusBadRequest, fmt.Sprintf(msgTooMany, s.cfg.MaxTargets))
 		return

@@ -345,7 +345,7 @@ func TestHTTPFetcher(t *testing.T) {
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 
-	f := NewAIAFetcher(AIAOptions{allowPrivate: true})
+	f := NewAIAFetcher(AIAOptions{AllowPrivate: true})
 	ctx := context.Background()
 	for _, p := range []string{"/inter.crt", "/inter.p7c"} {
 		if got, err := f.Fetch(ctx, ts.URL+p); err != nil || len(got) != 1 || !got[0].Equal(inter.Certificate) {
@@ -370,5 +370,17 @@ func TestHTTPFetcher(t *testing.T) {
 	}
 	if hits.Load() != before {
 		t.Error("blocked request reached the server")
+	}
+}
+
+func TestResolveTruncates(t *testing.T) {
+	leaf, inter, root := threeLevel(t)
+	certs := x(leaf, inter)
+	for len(certs) <= MaxPresented+5 {
+		certs = append(certs, root.Certificate)
+	}
+	ch := Resolve(context.Background(), certs, storeOf(root), Options{})
+	if !ch.Truncated || len(ch.Certificates) != MaxPresented || ch.RootStatus != analyze.RootChrome {
+		t.Errorf("truncated=%v n=%d status=%s", ch.Truncated, len(ch.Certificates), ch.RootStatus)
 	}
 }

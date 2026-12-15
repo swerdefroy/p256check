@@ -86,7 +86,7 @@ func runArgs(t *testing.T, stdin string, args ...string) (int, string, string) {
 func TestCheckJSON(t *testing.T) {
 	addr, _ := startServer(t, testcert.P256)
 	stdin := "# liste\n" + addr + "\nhttp://refuse.fr\n" + addr + "\n"
-	code, out, errOut := runArgs(t, stdin, "check", "--no-aia", "--file", "-")
+	code, out, errOut := runArgs(t, stdin, "check", "--allow-private", "--no-aia", "--file", "-")
 	if code != exitNonCompliant { // non-compliance wins over the input error
 		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exitNonCompliant, errOut)
 	}
@@ -130,7 +130,7 @@ func TestCheckJSON(t *testing.T) {
 
 func TestCheckCompliant(t *testing.T) {
 	addr, root := startServer(t, testcert.P384)
-	code, out, errOut := runArgs(t, "", "check", "--no-aia", "--roots", writeRoots(t, root), addr)
+	code, out, errOut := runArgs(t, "", "check", "--allow-private", "--no-aia", "--roots", writeRoots(t, root), addr)
 	if code != exitOK {
 		t.Fatalf("exit code = %d, want 0; stderr: %s\n%s", code, errOut, out)
 	}
@@ -143,7 +143,7 @@ func TestCheckUnknownRoot(t *testing.T) {
 	// The test root is not in the embedded Chrome store: a_verifier, with
 	// the proxy warning.
 	addr, _ := startServer(t, testcert.P384)
-	code, out, _ := runArgs(t, "", "check", "--no-aia", addr)
+	code, out, _ := runArgs(t, "", "check", "--allow-private", "--no-aia", addr)
 	if code != exitIncomplete || !strings.Contains(out, `"racine_inconnue"`) || !strings.Contains(out, `"proxy_possible"`) {
 		t.Fatalf("exit code = %d, output:\n%s", code, out)
 	}
@@ -165,7 +165,7 @@ func TestCheckCustomRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	addr, _ := startServer(t, testcert.P384)
-	if code, _, errOut := runArgs(t, "", "check", "--rules", path, addr); code != exitNonCompliant {
+	if code, _, errOut := runArgs(t, "", "check", "--allow-private", "--rules", path, addr); code != exitNonCompliant {
 		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exitNonCompliant, errOut)
 	}
 }
@@ -177,7 +177,7 @@ func TestCheckFetchError(t *testing.T) {
 	}
 	addr := ln.Addr().String()
 	ln.Close()
-	code, out, _ := runArgs(t, "", "check", addr)
+	code, out, _ := runArgs(t, "", "check", "--allow-private", addr)
 	if code != exitIncomplete || !strings.Contains(out, `"kind": "connexion"`) {
 		t.Fatalf("exit code = %d, output:\n%s", code, out)
 	}
@@ -210,12 +210,28 @@ func TestUsageErrors(t *testing.T) {
 func TestCheckFormats(t *testing.T) {
 	addr, root := startServer(t, testcert.P256)
 	dir := writeRoots(t, root)
-	code, out, errOut := runArgs(t, "", "check", "--no-aia", "--roots", dir, "--format", "csv", addr)
+	code, out, errOut := runArgs(t, "", "check", "--allow-private", "--no-aia", "--roots", dir, "--format", "csv", addr)
 	if code != exitNonCompliant || !strings.HasPrefix(out, "\ufeffligne;saisie;") || !strings.Contains(out, ";non conforme;1;racine Chrome;") {
 		t.Errorf("csv: code %d, stderr %s\n%s", code, errOut, out)
 	}
-	code, out, _ = runArgs(t, "", "check", "--no-aia", "--roots", dir, "--format", "table", addr)
+	code, out, _ = runArgs(t, "", "check", "--allow-private", "--no-aia", "--roots", dir, "--format", "table", addr)
 	if code != exitNonCompliant || !strings.Contains(out, "✖ non conforme") || !strings.Contains(out, "Inter : ECDSA P-256 [interdite]") {
 		t.Errorf("table: code %d\n%s", code, out)
+	}
+}
+
+func TestPrivateTargetRefused(t *testing.T) {
+	addr, _ := startServer(t, testcert.P384)
+	code, out, _ := runArgs(t, "", "check", "--no-aia", addr)
+	if code != exitIncomplete || !strings.Contains(out, `"kind": "cible_refusee"`) {
+		t.Fatalf("exit code = %d, output:\n%s", code, out)
+	}
+}
+
+func TestVersion(t *testing.T) {
+	code, out, errOut := runArgs(t, "", "version")
+	if code != exitOK || !strings.HasPrefix(out, "p256check ") ||
+		!strings.Contains(out, "Racines Chrome intégrées : version ") || !strings.Contains(out, "échéance 2027-03-15") {
+		t.Errorf("code %d, stderr %s\n%s", code, errOut, out)
 	}
 }

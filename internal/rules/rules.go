@@ -38,6 +38,7 @@ const (
 	CodePossibleProxy   Code = "proxy_possible"
 	CodeConstrainedRoot Code = "racine_contrainte"
 	CodeAIAUnavailable  Code = "aia_indisponible"
+	CodeTruncated       Code = "chaine_tronquee"
 )
 
 // KeyResult is the classification of one CA key.
@@ -129,6 +130,9 @@ func (c *Config) Evaluate(ch analyze.Chain) Verdict {
 			v.Warnings = append(v.Warnings, Finding{Code: CodeAIAUnavailable,
 				Message: fmt.Sprintf(msgAIAUnavailable, strings.Join(ch.AIAErrors, " ; "))})
 		}
+	}
+	if ch.Truncated {
+		v.Warnings = append(v.Warnings, Finding{Code: CodeTruncated, Message: msgTruncated})
 	}
 	if ch.AlternativePath {
 		toVerify = true

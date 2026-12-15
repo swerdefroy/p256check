@@ -87,6 +87,8 @@ type Chain struct {
 	RootStatus      RootStatus `json:"root_status,omitempty"`
 	AlternativePath bool       `json:"alternative_path,omitempty"` // cross-signed versions lead to anchors through different CA key types
 	AIAErrors       []string   `json:"aia_errors,omitempty"`
+	// Truncated reports that the server sent more certificates than analysed.
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 // Analyze describes certs, given leaf first as sent by the server. Every

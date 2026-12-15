@@ -19,6 +19,9 @@ const (
 	DefaultPort = 443
 	// DefaultMaxTargets is the default limit of distinct targets per batch.
 	DefaultMaxTargets = 500
+	// MaxLineErrors bounds rejected lines per batch, so that a huge invalid
+	// file cannot exhaust memory.
+	MaxLineErrors = 1000
 	// maxLineLen bounds a single input line; longer lines are rejected.
 	maxLineLen = 2048
 	maxHostLen = 253
@@ -80,6 +83,10 @@ func newLineError(code ErrorCode, raw string) *LineError {
 // ErrTooManyTargets is returned (wrapped) when a batch exceeds the limit.
 var ErrTooManyTargets = errors.New("too many targets")
 
+// ErrTooManyErrors is returned (wrapped) when a batch has more than
+// MaxLineErrors invalid lines.
+var ErrTooManyErrors = errors.New("too many invalid lines")
+
 // Result is the outcome of parsing a batch.
 type Result struct {
 	Targets    []Target    // distinct targets, in order of first appearance
@@ -132,6 +139,9 @@ func Parse(r io.Reader, maxTargets int) (Result, error) {
 						fmt.Sprintf(msgTooManyTargets, len(res.Targets), maxTargets))
 				}
 			}
+		}
+		if len(res.Errors) > MaxLineErrors {
+			return res, fmt.Errorf("%w: %s", ErrTooManyErrors, fmt.Sprintf(msgTooManyErrors, MaxLineErrors))
 		}
 		if readErr != nil { // io.EOF
 			return res, nil

@@ -197,3 +197,15 @@ func TestAllCodesHaveMessages(t *testing.T) {
 		}
 	}
 }
+
+func TestParseTooManyErrors(t *testing.T) {
+	in := strings.Repeat("http://refuse.fr\n", MaxLineErrors) + "a.fr\n"
+	res, err := Parse(strings.NewReader(in), 0)
+	if err != nil || len(res.Errors) != MaxLineErrors || len(res.Targets) != 1 {
+		t.Fatalf("at the limit: err=%v errors=%d", err, len(res.Errors))
+	}
+	_, err = Parse(strings.NewReader(in+"ftp://x\n"), 0)
+	if !errors.Is(err, ErrTooManyErrors) {
+		t.Fatalf("over the limit: err = %v", err)
+	}
+}

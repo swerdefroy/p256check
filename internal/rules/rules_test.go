@@ -345,3 +345,13 @@ func TestRootFindings(t *testing.T) {
 		}
 	})
 }
+
+func TestTruncatedWarning(t *testing.T) {
+	cfg := defaultConfig(t)
+	ch := chainOf(t, 0, true, spec{CommonName: "R", Key: testcert.P384}, spec{CommonName: "I", Key: testcert.P384}, spec{CommonName: "leaf", Key: testcert.P256})
+	ch.Truncated = true
+	v := cfg.Evaluate(ch)
+	if v.Status != StatusCompliant || !slices.Contains(codes(v.Warnings), CodeTruncated) {
+		t.Errorf("verdict = %+v", v)
+	}
+}

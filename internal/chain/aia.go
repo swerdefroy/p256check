@@ -33,9 +33,9 @@ type Fetcher interface {
 type AIAOptions struct {
 	Timeout  time.Duration
 	MaxBytes int64
-	// allowPrivate lets tests reach httptest servers on 127.0.0.1. It is not
-	// exposed outside the package.
-	allowPrivate bool
+	// AllowPrivate lets AIA requests reach local and private addresses
+	// (internal PKI). Off by default: AIA URLs come from untrusted certificates.
+	AllowPrivate bool
 }
 
 type httpFetcher struct {
@@ -54,7 +54,7 @@ func NewAIAFetcher(o AIAOptions) Fetcher {
 		o.MaxBytes = DefaultAIAMaxBytes
 	}
 	d := &net.Dialer{Timeout: o.Timeout}
-	if !o.allowPrivate {
+	if !o.AllowPrivate {
 		d.Control = netguard.Control
 	}
 	tr := &http.Transport{
