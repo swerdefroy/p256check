@@ -3,14 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"p256check/internal/rules"
 	"p256check/internal/testcert"
@@ -19,7 +23,7 @@ import (
 // startServer serves a P-384 root / interKey intermediate / P-256 leaf chain
 // on 127.0.0.1 and returns its host:port. The root is sent too, so that the
 // verdict does not depend on the (future) Chrome root store.
-func startServer(t *testing.T, interKey testcert.KeyType) string {
+func startServer(t *testing.T, interKey testcert.KeyType) (string, *testcert.Cert) {
 	t.Helper()
 	chain := testcert.MustChain(t,
 		testcert.Spec{CommonName: "Root P384", Key: testcert.P384},
@@ -45,7 +49,30 @@ func startServer(t *testing.T, interKey testcert.KeyType) string {
 			}(c)
 		}
 	}()
-	return ln.Addr().String()
+	return ln.Addr().String(), chain[2]
+}
+
+// writeRoots writes a Chrome-store directory (as scripts/update_roots does)
+// trusting the given roots, for --roots.
+func writeRoots(t *testing.T, rs ...*testcert.Cert) string {
+	t.Helper()
+	dir := t.TempDir()
+	tp := "version_major: 3\n"
+	var certs []byte
+	for _, r := range rs {
+		sum := sha256.Sum256(r.Certificate.Raw)
+		tp += "trust_anchors {\n  sha256_hex: \"" + hex.EncodeToString(sum[:]) + "\"\n}\n"
+		certs = append(certs, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: r.Certificate.Raw})...)
+	}
+	meta := `{"version": 3, "fetched_at": "` + time.Now().Format("2006-01-02") + `", "source": "test"}`
+	for name, data := range map[string][]byte{
+		"root_store.textproto": []byte(tp), "root_store.certs": certs, "meta.json": []byte(meta),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
 }
 
 func runArgs(t *testing.T, stdin string, args ...string) (int, string, string) {
@@ -56,9 +83,9 @@ func runArgs(t *testing.T, stdin string, args ...string) (int, string, string) {
 }
 
 func TestCheckJSON(t *testing.T) {
-	addr := startServer(t, testcert.P256)
+	addr, _ := startServer(t, testcert.P256)
 	stdin := "# liste\n" + addr + "\nhttp://refuse.fr\n" + addr + "\n"
-	code, out, errOut := runArgs(t, stdin, "check", "--file", "-")
+	code, out, errOut := runArgs(t, stdin, "check", "--no-aia", "--file", "-")
 	if code != exitNonCompliant { // non-compliance wins over the input error
 		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exitNonCompliant, errOut)
 	}
@@ -82,7 +109,9 @@ func TestCheckJSON(t *testing.T) {
 	if n := len(ok.Chain.Certificates); n != 3 {
 		t.Fatalf("chain has %d certificates, want 3", n)
 	}
-	if len(ok.Reasons) != 1 || ok.Reasons[0].Code != rules.CodeForbiddenKey || ok.Reasons[0].CertIndex != 1 {
+	// P-256 intermediate, plus the test root unknown to the embedded store.
+	if len(ok.Reasons) != 2 || ok.Reasons[0].Code != rules.CodeForbiddenKey || ok.Reasons[0].CertIndex != 1 ||
+		ok.Reasons[1].Code != rules.CodeRootUnknown {
 		t.Errorf("reasons = %+v", ok.Reasons)
 	}
 	inter := ok.Chain.Certificates[1]
@@ -99,13 +128,30 @@ func TestCheckJSON(t *testing.T) {
 }
 
 func TestCheckCompliant(t *testing.T) {
-	addr := startServer(t, testcert.P384)
-	code, out, errOut := runArgs(t, "", "check", addr)
+	addr, root := startServer(t, testcert.P384)
+	code, out, errOut := runArgs(t, "", "check", "--no-aia", "--roots", writeRoots(t, root), addr)
 	if code != exitOK {
 		t.Fatalf("exit code = %d, want 0; stderr: %s\n%s", code, errOut, out)
 	}
-	if !strings.Contains(out, `"status": "conforme"`) {
+	if !strings.Contains(out, `"status": "conforme"`) || !strings.Contains(out, `"root_status": "racine_chrome"`) {
 		t.Errorf("output:\n%s", out)
+	}
+}
+
+func TestCheckUnknownRoot(t *testing.T) {
+	// The test root is not in the embedded Chrome store: a_verifier, with
+	// the proxy warning.
+	addr, _ := startServer(t, testcert.P384)
+	code, out, _ := runArgs(t, "", "check", "--no-aia", addr)
+	if code != exitIncomplete || !strings.Contains(out, `"racine_inconnue"`) || !strings.Contains(out, `"proxy_possible"`) {
+		t.Fatalf("exit code = %d, output:\n%s", code, out)
+	}
+	var rep report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep.Roots.Version < 1 || rep.Roots.FetchedAt == "" {
+		t.Errorf("chrome_root_store = %+v", rep.Roots)
 	}
 }
 
@@ -117,7 +163,7 @@ func TestCheckCustomRules(t *testing.T) {
 	if err := os.WriteFile(path, []byte(js), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	addr := startServer(t, testcert.P384)
+	addr, _ := startServer(t, testcert.P384)
 	if code, _, errOut := runArgs(t, "", "check", "--rules", path, addr); code != exitNonCompliant {
 		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exitNonCompliant, errOut)
 	}
@@ -147,6 +193,7 @@ func TestUsageErrors(t *testing.T) {
 		{"check", "--max", "1", "a.fr", "b.fr"},
 		{"check", "--nope"},
 		{"check", "--rules", "regles-inexistantes.json", "exemple.fr"},
+		{"check", "--roots", "dossier-inexistant", "exemple.fr"},
 		{"serve"},
 	}
 	for _, args := range cases {

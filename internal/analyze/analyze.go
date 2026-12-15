@@ -1,6 +1,5 @@
-// Package analyze extracts the properties of each certificate of a chain as
-// presented by a server. It makes no compliance decision: that is the job of
-// package rules.
+// Package analyze extracts the properties of each certificate of a chain.
+// Path building is done by package chain, compliance by package rules.
 package analyze
 
 import (
@@ -24,6 +23,24 @@ const (
 	RoleRoot         Role = "racine"
 )
 
+// Source tells where a certificate comes from.
+type Source string
+
+const (
+	SourceServer      Source = "serveur"
+	SourceAIA         Source = "aia"
+	SourceChromeStore Source = "magasin_chrome"
+)
+
+// RootStatus is the outcome of path building (set by package chain).
+type RootStatus string
+
+const (
+	RootChrome     RootStatus = "racine_chrome"     // path ends at a Chrome Root Store anchor
+	RootUnknown    RootStatus = "racine_inconnue"   // path ends at a self-signed cert not in the store
+	RootIncomplete RootStatus = "chaine_incomplete" // no issuer found, even through AIA
+)
+
 // PublicKey describes the subject public key of a certificate. This is what
 // the Chrome P-256 rule looks at — never the signature algorithm.
 type PublicKey struct {
@@ -34,7 +51,7 @@ type PublicKey struct {
 
 // Certificate holds the displayable properties of one certificate.
 type Certificate struct {
-	Index              int       `json:"index"` // position in the chain as sent, 0 = leaf
+	Index              int       `json:"index"` // position in the list: server certs first (0 = leaf), then added ones
 	Role               Role      `json:"role"`
 	Subject            string    `json:"subject"`
 	Issuer             string    `json:"issuer"`
@@ -45,10 +62,17 @@ type Certificate struct {
 	SHA256             string    `json:"sha256"` // fingerprint of the DER, lowercase hex
 	IsCA               bool      `json:"is_ca"`
 	SelfSigned         bool      `json:"self_signed"`
-	// InPath reports that the certificate is on the issuance path built from
-	// the leaf through the presented certificates. Extra certificates sent by
-	// the server but not used by the path are false.
+	Source             Source    `json:"source"`
+	// InPath reports that the certificate is on the issuance path built by
+	// package chain. Certificates sent by the server but not used by that
+	// path are false.
 	InPath bool `json:"in_path"`
+	// ChromeRoot reports that subject and key match a Chrome Root Store
+	// trust anchor (the root itself or a cross-signed copy of it).
+	ChromeRoot bool `json:"chrome_root,omitempty"`
+	// Constrained reports Chrome constraints on that anchor (e.g. a CA being
+	// phased out); informative.
+	Constrained bool `json:"constrained,omitempty"`
 
 	Cert *x509.Certificate `json:"-"`
 }
@@ -58,13 +82,14 @@ type Chain struct {
 	Certificates []Certificate `json:"certificates"`
 	// OrderOK reports that each certificate is issued (name and signature)
 	// by the next one in the list.
-	OrderOK bool `json:"order_ok"`
-	// EndsWithRoot reports that the issuance path built from the leaf ends
-	// with a self-signed CA certificate.
-	EndsWithRoot bool `json:"ends_with_root"`
+	OrderOK         bool       `json:"order_ok"`
+	RootStatus      RootStatus `json:"root_status,omitempty"`
+	AlternativePath bool       `json:"alternative_path,omitempty"` // cross-signed versions lead to anchors through different CA key types
+	AIAErrors       []string   `json:"aia_errors,omitempty"`
 }
 
-// Analyze describes certs, given leaf first as sent by the server.
+// Analyze describes certs, given leaf first as sent by the server. Every
+// certificate gets SourceServer; path fields are left to package chain.
 func Analyze(certs []*x509.Certificate) Chain {
 	ch := Chain{Certificates: make([]Certificate, 0, len(certs)), OrderOK: len(certs) > 0}
 	for i, c := range certs {
@@ -79,7 +104,8 @@ func Analyze(certs []*x509.Certificate) Chain {
 			NotAfter:           c.NotAfter,
 			SHA256:             hex.EncodeToString(sum[:]),
 			IsCA:               c.BasicConstraintsValid && c.IsCA,
-			SelfSigned:         issuedBy(c, c),
+			SelfSigned:         IssuedBy(c, c),
+			Source:             SourceServer,
 			Cert:               c,
 		}
 		switch {
@@ -90,47 +116,12 @@ func Analyze(certs []*x509.Certificate) Chain {
 		default:
 			ac.Role = RoleIntermediate
 		}
-		if i+1 < len(certs) && !issuedBy(c, certs[i+1]) {
+		if i+1 < len(certs) && !IssuedBy(c, certs[i+1]) {
 			ch.OrderOK = false
 		}
 		ch.Certificates = append(ch.Certificates, ac)
 	}
-	ch.EndsWithRoot = markPath(ch.Certificates)
 	return ch
-}
-
-// markPath follows issuers from the leaf among the presented certificates,
-// in any order, setting InPath. Each certificate is used at most once, which
-// also stops loops. It returns true when the path ends with a self-signed CA
-// other than the leaf.
-func markPath(certs []Certificate) bool {
-	if len(certs) == 0 {
-		return false
-	}
-	certs[0].InPath = true
-	cur := 0
-	for {
-		if cur != 0 && certs[cur].SelfSigned {
-			return certs[cur].IsCA
-		}
-		next := -1
-		// Prefer the next certificate in the list, then any other one.
-		if cur+1 < len(certs) && !certs[cur+1].InPath && issuedBy(certs[cur].Cert, certs[cur+1].Cert) {
-			next = cur + 1
-		} else {
-			for j := range certs {
-				if j != cur && !certs[j].InPath && issuedBy(certs[cur].Cert, certs[j].Cert) {
-					next = j
-					break
-				}
-			}
-		}
-		if next < 0 {
-			return false
-		}
-		certs[next].InPath = true
-		cur = next
-	}
 }
 
 func describeKey(c *x509.Certificate) PublicKey {
@@ -147,11 +138,11 @@ func describeKey(c *x509.Certificate) PublicKey {
 	}
 }
 
-// issuedBy reports whether child's issuer name matches parent's subject and
+// IssuedBy reports whether child's issuer name matches parent's subject and
 // parent's key verifies child's signature. Signatures with algorithms that Go
 // considers insecure (SHA-1, common on old roots) count as a match on names
 // alone, since we only describe the chain here.
-func issuedBy(child, parent *x509.Certificate) bool {
+func IssuedBy(child, parent *x509.Certificate) bool {
 	if !bytes.Equal(child.RawIssuer, parent.RawSubject) {
 		return false
 	}

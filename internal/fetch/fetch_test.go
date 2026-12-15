@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"p256check/internal/input"
+	"p256check/internal/netguard"
 	"p256check/internal/testcert"
 )
 
@@ -222,7 +223,7 @@ func TestFetchDNSFailure(t *testing.T) {
 func TestFetchBlockedByControl(t *testing.T) {
 	target, _ := startTLSServer(t, testcert.TLSCertificate(mixedChain(t), 0))
 	opts := Options{Control: func(network, address string, _ syscall.RawConn) error {
-		return &BlockedError{Address: address, Reason: "test"}
+		return &netguard.BlockedError{Address: address}
 	}}
 	_, err := Fetch(context.Background(), target, opts)
 	wantKind(t, err, KindBlocked)

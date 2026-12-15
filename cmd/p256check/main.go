@@ -18,8 +18,10 @@ import (
 	"time"
 
 	"p256check/internal/analyze"
+	"p256check/internal/chain"
 	"p256check/internal/fetch"
 	"p256check/internal/input"
+	"p256check/internal/roots"
 	"p256check/internal/rules"
 )
 
@@ -34,6 +36,8 @@ const (
 const (
 	maxConcurrency = 64
 	kindInput      = "saisie"
+	// rootsMaxAge triggers a warning when the root list is older.
+	rootsMaxAge = 180 * 24 * time.Hour
 )
 
 func main() {
@@ -65,7 +69,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 const usage = `Usage :
   p256check check [--format json] [--concurrency 8] [--timeout 10s] [--max 500]
-                  [--rules rules.json] [--file urls.txt|-] [url ...]
+                  [--rules rules.json] [--roots dossier] [--no-aia]
+                  [--file urls.txt|-] [url ...]
   p256check serve [--addr 127.0.0.1:8080]   (pas encore disponible)
 
 Codes de sortie : 0 tout est conforme, 1 au moins un site non conforme,
@@ -79,6 +84,8 @@ type checkFlags struct {
 	max         int
 	file        string
 	rules       string
+	roots       string
+	noAIA       bool
 }
 
 func runCheck(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -91,6 +98,8 @@ func runCheck(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	fs.IntVar(&f.max, "max", input.DefaultMaxTargets, "nombre maximal de cibles par lot")
 	fs.StringVar(&f.file, "file", "", "fichier d'URL, une par ligne (- pour l'entrée standard)")
 	fs.StringVar(&f.rules, "rules", "", "fichier de règles JSON remplaçant les règles intégrées")
+	fs.StringVar(&f.roots, "roots", "", "dossier de racines Chrome produit par scripts/update_roots, à la place de la liste intégrée")
+	fs.BoolVar(&f.noAIA, "no-aia", false, "ne pas télécharger les certificats intermédiaires manquants (AIA)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return exitOK
@@ -116,6 +125,16 @@ func runCheck(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return exitUsage
 	}
 
+	store, err := loadRoots(f.roots)
+	if err != nil {
+		fmt.Fprintf(stderr, "racines Chrome invalides : %v\n", err)
+		return exitUsage
+	}
+	if age := time.Since(store.Meta.Date()); age > rootsMaxAge {
+		fmt.Fprintf(stderr, "attention : liste des racines Chrome datée du %s (version %d) ; pensez à la mettre à jour (go run ./scripts/update_roots)\n",
+			store.Meta.FetchedAt, store.Meta.Version)
+	}
+
 	src, closeSrc, err := openInput(f.file, fs.Args(), stdin)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -132,7 +151,15 @@ func runCheck(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return exitUsage
 	}
 
-	rep := checkAll(ctx, cfg, parsed, fetch.Options{Timeout: f.timeout}, f.concurrency)
+	env := checkEnv{
+		cfg:   cfg,
+		store: store,
+		fetch: fetch.Options{Timeout: f.timeout},
+	}
+	if !f.noAIA {
+		env.chain.Fetcher = chain.NewAIAFetcher(chain.AIAOptions{})
+	}
+	rep := checkAll(ctx, env, parsed, f.concurrency)
 
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
@@ -141,6 +168,22 @@ func runCheck(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return exitUsage
 	}
 	return exitCode(rep.Summary)
+}
+
+func loadRoots(dir string) (*roots.Store, error) {
+	if dir == "" {
+		return roots.Default()
+	}
+	return roots.LoadDir(dir)
+}
+
+// checkEnv groups what every site check needs; it is read-only and shared by
+// the workers.
+type checkEnv struct {
+	cfg   *rules.Config
+	store *roots.Store
+	fetch fetch.Options
+	chain chain.Options
 }
 
 func loadRules(path string) (*rules.Config, error) {
@@ -191,6 +234,7 @@ func openInput(file string, args []string, stdin io.Reader) (io.Reader, func(), 
 type report struct {
 	CheckedAt  time.Time            `json:"checked_at"`
 	Rules      rulesReport          `json:"rules"`
+	Roots      roots.Meta           `json:"chrome_root_store"`
 	Summary    map[rules.Status]int `json:"summary"`
 	Duplicates int                  `json:"duplicates_ignored"`
 	Sites      []siteReport         `json:"sites"`
@@ -230,14 +274,14 @@ type errorReport struct {
 
 // checkAll fetches every target with a bounded worker pool. Sites are
 // reported in input order, input errors included.
-func checkAll(ctx context.Context, cfg *rules.Config, parsed input.Result, opts fetch.Options, workers int) report {
+func checkAll(ctx context.Context, env checkEnv, parsed input.Result, workers int) report {
 	sites := make([]siteReport, len(parsed.Targets))
 	jobs := make(chan int)
 	var wg sync.WaitGroup
 	for range min(workers, len(parsed.Targets)) {
 		wg.Go(func() {
 			for i := range jobs {
-				sites[i] = checkOne(ctx, cfg, parsed.Targets[i], opts)
+				sites[i] = checkOne(ctx, env, parsed.Targets[i])
 			}
 		})
 	}
@@ -266,19 +310,20 @@ func checkAll(ctx context.Context, cfg *rules.Config, parsed input.Result, opts 
 	}
 	return report{
 		CheckedAt:  now,
-		Rules:      rulesReport{Deadline: cfg.Deadline, DaysLeft: cfg.DaysLeft(now), Source: cfg.Source},
+		Rules:      rulesReport{Deadline: env.cfg.Deadline, DaysLeft: env.cfg.DaysLeft(now), Source: env.cfg.Source},
+		Roots:      env.store.Meta,
 		Summary:    sum,
 		Duplicates: parsed.Duplicates,
 		Sites:      sites,
 	}
 }
 
-func checkOne(ctx context.Context, cfg *rules.Config, t input.Target, opts fetch.Options) siteReport {
+func checkOne(ctx context.Context, env checkEnv, t input.Target) siteReport {
 	s := siteReport{Line: t.Line, Input: t.Raw, Target: t.Address(), ServerName: t.ServerName}
 	start := time.Now()
-	res, err := fetch.Fetch(ctx, t, opts)
-	s.DurationMS = time.Since(start).Milliseconds()
+	res, err := fetch.Fetch(ctx, t, env.fetch)
 	if err != nil {
+		s.DurationMS = time.Since(start).Milliseconds()
 		s.Status = rules.StatusError
 		var fe *fetch.Error
 		if errors.As(err, &fe) {
@@ -288,8 +333,9 @@ func checkOne(ctx context.Context, cfg *rules.Config, t input.Target, opts fetch
 		}
 		return s
 	}
-	ch := analyze.Analyze(res.Certificates)
-	v := cfg.Evaluate(ch)
+	ch := chain.Resolve(ctx, res.Certificates, env.store, env.chain)
+	s.DurationMS = time.Since(start).Milliseconds()
+	v := env.cfg.Evaluate(ch)
 	s.Status = v.Status
 	s.ForbiddenCACount = v.ForbiddenCACount
 	s.Reasons = v.Reasons

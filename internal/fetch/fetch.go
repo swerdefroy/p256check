@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"p256check/internal/input"
+	"p256check/internal/netguard"
 )
 
 const (
@@ -27,8 +28,8 @@ type Options struct {
 	DialTimeout time.Duration
 	Timeout     time.Duration
 	// Control, if set, is called on each socket before connecting, with the
-	// resolved address. Returning an error aborts the connection (used to
-	// refuse private targets).
+	// resolved address. Returning an error aborts the connection; a
+	// *netguard.BlockedError (e.g. from netguard.Control) yields KindBlocked.
 	Control func(network, address string, c syscall.RawConn) error
 }
 
@@ -100,7 +101,7 @@ func classifyDial(ctx context.Context, err error) *Error {
 		}
 		return &Error{Kind: KindDNS, Err: err}
 	}
-	var blocked *BlockedError
+	var blocked *netguard.BlockedError
 	if errors.As(err, &blocked) {
 		return &Error{Kind: KindBlocked, Err: err}
 	}
@@ -130,15 +131,4 @@ func contextKind(ctx context.Context, err error) (ErrorKind, bool) {
 		return KindTimeout, true
 	}
 	return "", false
-}
-
-// BlockedError can be returned by Options.Control to refuse an address; the
-// fetch then fails with KindBlocked.
-type BlockedError struct {
-	Address string
-	Reason  string
-}
-
-func (e *BlockedError) Error() string {
-	return fmt.Sprintf("address %s blocked: %s", e.Address, e.Reason)
 }

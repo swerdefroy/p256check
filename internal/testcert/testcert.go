@@ -74,8 +74,10 @@ type Spec struct {
 	CA                 bool
 	DNSNames           []string
 	IPAddresses        []net.IP
-	NotBefore          time.Time // zero: one hour ago
-	NotAfter           time.Time // zero: in 24 hours
+	// IssuingCertificateURL sets the AIA caIssuers URLs.
+	IssuingCertificateURL []string
+	NotBefore             time.Time // zero: one hour ago
+	NotAfter              time.Time // zero: in 24 hours
 }
 
 // Cert is an issued certificate with its private key.
@@ -106,6 +108,7 @@ func Issue(spec Spec, issuer *Cert) (*Cert, error) {
 		DNSNames:              spec.DNSNames,
 		IPAddresses:           spec.IPAddresses,
 		SignatureAlgorithm:    spec.SignatureAlgorithm,
+		IssuingCertificateURL: spec.IssuingCertificateURL,
 	}
 	if tmpl.NotBefore.IsZero() {
 		tmpl.NotBefore = now.Add(-time.Hour)
@@ -162,6 +165,34 @@ func MustChain(tb testing.TB, specs ...Spec) []*Cert {
 		tb.Fatalf("testcert.Chain: %v", err)
 	}
 	return c
+}
+
+// CrossSign issues a CA certificate with the same subject and public key as
+// c, signed by issuer: the "cross-signed" version of a root.
+func CrossSign(c, issuer *Cert) (*Cert, error) {
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+	if err != nil {
+		return nil, fmt.Errorf("serial: %w", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		RawSubject:            c.Certificate.RawSubject,
+		SubjectKeyId:          c.Certificate.SubjectKeyId,
+		NotBefore:             c.Certificate.NotBefore,
+		NotAfter:              c.Certificate.NotAfter,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, issuer.Certificate, c.Key.Public(), issuer.Key)
+	if err != nil {
+		return nil, fmt.Errorf("cross-signing %q: %w", c.Certificate.Subject.CommonName, err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, fmt.Errorf("parsing cross-signed cert: %w", err)
+	}
+	return &Cert{Certificate: cert, Key: c.Key}, nil
 }
 
 // X509 returns the parsed certificates of chain, in the same order.

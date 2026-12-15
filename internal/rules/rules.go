@@ -29,9 +29,15 @@ const (
 	CodeForbiddenKey        Code = "cle_ac_interdite"
 	CodeForbiddenKeyOffPath Code = "cle_ac_interdite_hors_chemin"
 	CodeUnexpectedKey       Code = "cle_inattendue"
-	CodeRootNotVerified     Code = "racine_non_verifiee"
+	CodeRootUnknown         Code = "racine_inconnue"
+	CodeIncomplete          Code = "chaine_incomplete"
+	CodeAlternativePath     Code = "chemin_alternatif"
 	CodeEmptyChain          Code = "chaine_vide"
-	CodeOutsideCNSA         Code = "hors_cnsa"
+	// Warnings.
+	CodeOutsideCNSA     Code = "hors_cnsa"
+	CodePossibleProxy   Code = "proxy_possible"
+	CodeConstrainedRoot Code = "racine_contrainte"
+	CodeAIAUnavailable  Code = "aia_indisponible"
 )
 
 // KeyResult is the classification of one CA key.
@@ -52,10 +58,11 @@ type Finding struct {
 
 // CAKey is the evaluation of one CA certificate (every certificate but the leaf).
 type CAKey struct {
-	CertIndex int       `json:"cert_index"`
-	Result    KeyResult `json:"result"`
-	InPath    bool      `json:"in_path"`
-	CNSA      bool      `json:"cnsa"` // meets the CNSA 1.0 recommendation
+	CertIndex int            `json:"cert_index"`
+	Result    KeyResult      `json:"result"`
+	InPath    bool           `json:"in_path"`
+	Source    analyze.Source `json:"source"`
+	CNSA      bool           `json:"cnsa"` // meets the CNSA 1.0 recommendation
 }
 
 // Verdict is the outcome for one chain.
@@ -67,7 +74,8 @@ type Verdict struct {
 	CAKeys           []CAKey   `json:"ca_keys"`
 }
 
-// Evaluate applies the rules to a chain analysed by package analyze.
+// Evaluate applies the rules to a chain resolved by package chain (in-path
+// flags and RootStatus set).
 func (c *Config) Evaluate(ch analyze.Chain) Verdict {
 	v := Verdict{CAKeys: []CAKey{}}
 	if len(ch.Certificates) == 0 {
@@ -80,7 +88,7 @@ func (c *Config) Evaluate(ch analyze.Chain) Verdict {
 	deadline := c.Deadline.Format(displayDate)
 	for _, cert := range ch.Certificates[1:] {
 		res, cnsa := c.classify(cert.PublicKey)
-		v.CAKeys = append(v.CAKeys, CAKey{CertIndex: cert.Index, Result: res, InPath: cert.InPath, CNSA: cnsa})
+		v.CAKeys = append(v.CAKeys, CAKey{CertIndex: cert.Index, Result: res, InPath: cert.InPath, Source: cert.Source, CNSA: cnsa})
 		key := describe(cert.PublicKey)
 
 		switch {
@@ -102,10 +110,29 @@ func (c *Config) Evaluate(ch analyze.Chain) Verdict {
 			v.Warnings = append(v.Warnings, Finding{CodeOutsideCNSA, cert.Index,
 				fmt.Sprintf(msgOutsideCNSA, cert.Index, cert.Subject, key, c.cnsaSummary())})
 		}
+		if cert.InPath && cert.ChromeRoot && cert.Constrained {
+			v.Warnings = append(v.Warnings, Finding{CodeConstrainedRoot, cert.Index,
+				fmt.Sprintf(msgConstrainedRoot, cert.Index, cert.Subject)})
+		}
 	}
-	if !ch.EndsWithRoot {
+
+	switch ch.RootStatus {
+	case analyze.RootChrome:
+	case analyze.RootUnknown:
 		toVerify = true
-		v.Reasons = append(v.Reasons, Finding{Code: CodeRootNotVerified, Message: msgRootNotVerified})
+		v.Reasons = append(v.Reasons, Finding{Code: CodeRootUnknown, Message: msgRootUnknown})
+		v.Warnings = append(v.Warnings, Finding{Code: CodePossibleProxy, Message: msgPossibleProxy})
+	default: // analyze.RootIncomplete, or a chain not resolved by package chain
+		toVerify = true
+		v.Reasons = append(v.Reasons, Finding{Code: CodeIncomplete, Message: msgIncomplete})
+		if len(ch.AIAErrors) > 0 {
+			v.Warnings = append(v.Warnings, Finding{Code: CodeAIAUnavailable,
+				Message: fmt.Sprintf(msgAIAUnavailable, strings.Join(ch.AIAErrors, " ; "))})
+		}
+	}
+	if ch.AlternativePath {
+		toVerify = true
+		v.Reasons = append(v.Reasons, Finding{Code: CodeAlternativePath, Message: msgAlternativePath})
 	}
 
 	switch {
