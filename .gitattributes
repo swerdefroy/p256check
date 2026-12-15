@@ -1,0 +1,9 @@
+# Normalise line endings: LF in the repository and in the working tree, on
+# every platform (gofmt writes LF; Go embeds web files byte for byte).
+* text=auto eol=lf
+
+# Binary files: never converted.
+*.exe binary
+*.der binary
+*.png binary
+*.ico binary
