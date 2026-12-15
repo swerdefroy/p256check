@@ -54,6 +54,7 @@ type Certificate struct {
 	Index              int       `json:"index"` // position in the list: server certs first (0 = leaf), then added ones
 	Role               Role      `json:"role"`
 	Subject            string    `json:"subject"`
+	SubjectCN          string    `json:"subject_cn,omitempty"` // CommonName, for short displays
 	Issuer             string    `json:"issuer"`
 	PublicKey          PublicKey `json:"public_key"`
 	SignatureAlgorithm string    `json:"signature_algorithm"` // how the issuer signed it; informative only
@@ -97,6 +98,7 @@ func Analyze(certs []*x509.Certificate) Chain {
 		ac := Certificate{
 			Index:              i,
 			Subject:            c.Subject.String(),
+			SubjectCN:          c.Subject.CommonName,
 			Issuer:             c.Issuer.String(),
 			PublicKey:          describeKey(c),
 			SignatureAlgorithm: c.SignatureAlgorithm.String(),

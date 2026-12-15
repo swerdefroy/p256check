@@ -3,3 +3,4 @@
 /p256check.exe
 *.test
 *.out
+/.claude/

@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>p256check</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/strings.fr.js" defer></script>
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <h1 data-s="title"></h1>
+  <p class="subtitle" data-s="subtitle"></p>
+  <dl class="facts" id="facts" aria-live="polite"></dl>
+</header>
+
+<main>
+  <section class="input" aria-labelledby="input-label">
+    <label id="input-label" for="targets" data-s="inputLabel"></label>
+    <p class="hint" id="input-hint" data-s="inputHint"></p>
+    <textarea id="targets" rows="8" spellcheck="false" autocomplete="off" aria-describedby="input-hint"></textarea>
+    <div class="actions">
+      <button type="button" id="run" class="primary" data-s="run"></button>
+      <button type="button" id="cancel" hidden data-s="cancel"></button>
+      <span id="progress-wrap" hidden>
+        <progress id="progress" max="1" value="0"></progress>
+        <span id="progress-text" role="status" aria-live="polite"></span>
+      </span>
+    </div>
+    <p id="error" class="error" role="alert" hidden></p>
+  </section>
+
+  <section id="results" class="results" hidden aria-labelledby="results-title">
+    <div class="results-head">
+      <h2 id="results-title" data-s="results"></h2>
+      <div class="exports">
+        <button type="button" id="export-csv" data-s="exportCSV" disabled></button>
+        <button type="button" id="export-json" data-s="exportJSON" disabled></button>
+      </div>
+    </div>
+    <fieldset class="filters">
+      <legend data-s="filter"></legend>
+      <div id="filters"></div>
+    </fieldset>
+    <table id="table">
+      <caption class="visually-hidden" data-s="tableCaption"></caption>
+      <thead><tr id="thead"></tr></thead>
+      <tbody id="tbody"></tbody>
+    </table>
+    <p id="empty" class="hint" hidden data-s="emptyFilter"></p>
+  </section>
+</main>
+
+<footer class="foot">
+  <p data-s="footer"></p>
+</footer>
+</body>
+</html>

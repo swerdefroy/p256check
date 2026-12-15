@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"p256check/internal/report"
 	"p256check/internal/rules"
 	"p256check/internal/testcert"
 )
@@ -89,7 +90,7 @@ func TestCheckJSON(t *testing.T) {
 	if code != exitNonCompliant { // non-compliance wins over the input error
 		t.Fatalf("exit code = %d, want %d; stderr: %s", code, exitNonCompliant, errOut)
 	}
-	var rep report
+	var rep report.Report
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatalf("invalid JSON: %v\n%s", err, out)
 	}
@@ -118,7 +119,7 @@ func TestCheckJSON(t *testing.T) {
 	if inter.PublicKey.Curve != "P-256" || inter.SignatureAlgorithm != "ECDSA-SHA384" {
 		t.Errorf("intermediate = %+v", inter)
 	}
-	if bad.Line != 3 || bad.Status != rules.StatusError || bad.Error == nil || bad.Error.Kind != kindInput {
+	if bad.Line != 3 || bad.Status != rules.StatusError || bad.Error == nil || bad.Error.Kind != report.KindInput {
 		t.Errorf("site 1 = %+v", bad)
 	}
 	// Keys and signatures are separate JSON fields.
@@ -146,7 +147,7 @@ func TestCheckUnknownRoot(t *testing.T) {
 	if code != exitIncomplete || !strings.Contains(out, `"racine_inconnue"`) || !strings.Contains(out, `"proxy_possible"`) {
 		t.Fatalf("exit code = %d, output:\n%s", code, out)
 	}
-	var rep report
+	var rep report.Report
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatal(err)
 	}
@@ -187,19 +188,34 @@ func TestUsageErrors(t *testing.T) {
 		{},
 		{"inconnue"},
 		{"check"},
-		{"check", "--format", "csv", "exemple.fr"},
+		{"check", "--format", "xml", "exemple.fr"},
 		{"check", "--concurrency", "0", "exemple.fr"},
 		{"check", "--file", "fichier-inexistant.txt"},
 		{"check", "--max", "1", "a.fr", "b.fr"},
 		{"check", "--nope"},
 		{"check", "--rules", "regles-inexistantes.json", "exemple.fr"},
 		{"check", "--roots", "dossier-inexistant", "exemple.fr"},
-		{"serve"},
+		{"serve", "--addr", "0.0.0.0:0"},
+		{"serve", "--addr", "192.168.1.10:8080"},
+		{"serve", "inattendu"},
 	}
 	for _, args := range cases {
 		code, _, _ := runArgs(t, "", args...)
 		if code != exitUsage {
 			t.Errorf("run(%q) = %d, want %d", args, code, exitUsage)
 		}
+	}
+}
+
+func TestCheckFormats(t *testing.T) {
+	addr, root := startServer(t, testcert.P256)
+	dir := writeRoots(t, root)
+	code, out, errOut := runArgs(t, "", "check", "--no-aia", "--roots", dir, "--format", "csv", addr)
+	if code != exitNonCompliant || !strings.HasPrefix(out, "\ufeffligne;saisie;") || !strings.Contains(out, ";non conforme;1;racine Chrome;") {
+		t.Errorf("csv: code %d, stderr %s\n%s", code, errOut, out)
+	}
+	code, out, _ = runArgs(t, "", "check", "--no-aia", "--roots", dir, "--format", "table", addr)
+	if code != exitNonCompliant || !strings.Contains(out, "✖ non conforme") || !strings.Contains(out, "Inter : ECDSA P-256 [interdite]") {
+		t.Errorf("table: code %d\n%s", code, out)
 	}
 }
