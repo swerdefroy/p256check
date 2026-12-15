@@ -1,0 +1,253 @@
+// Command p256check reads the certificate chains of a list of TLS sites and
+// reports, for each CA key, its algorithm and curve (Chrome P-256 CA distrust).
+package main
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"p256check/internal/analyze"
+	"p256check/internal/fetch"
+	"p256check/internal/input"
+)
+
+// Exit codes (CLAUDE.md). exitNonCompliant will be used once rules give a verdict.
+const (
+	exitOK           = 0
+	exitNonCompliant = 1
+	exitIncomplete   = 2
+	exitUsage        = 3
+)
+
+const (
+	maxConcurrency = 64
+	kindInput      = "saisie"
+	// statusRead is provisional until package rules gives a verdict.
+	statusRead  = "chaine_lue"
+	statusError = "erreur"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return exitUsage
+	}
+	switch args[0] {
+	case "check":
+		return runCheck(ctx, args[1:], stdin, stdout, stderr)
+	case "serve":
+		fmt.Fprintln(stderr, "p256check serve : pas encore disponible")
+		return exitUsage
+	case "-h", "--help", "help":
+		fmt.Fprint(stdout, usage)
+		return exitOK
+	default:
+		fmt.Fprintf(stderr, "sous-commande inconnue : %q\n\n%s", args[0], usage)
+		return exitUsage
+	}
+}
+
+const usage = `Usage :
+  p256check check [--format json] [--concurrency 8] [--timeout 10s] [--max 500] [--file urls.txt|-] [url ...]
+  p256check serve [--addr 127.0.0.1:8080]   (pas encore disponible)
+
+Codes de sortie : 0 tout est lu, 2 au moins une erreur, 3 erreur d'usage.
+`
+
+type checkFlags struct {
+	format      string
+	concurrency int
+	timeout     time.Duration
+	max         int
+	file        string
+}
+
+func runCheck(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	var f checkFlags
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&f.format, "format", "json", "format de sortie (json)")
+	fs.IntVar(&f.concurrency, "concurrency", 8, "nombre de connexions simultanées")
+	fs.DurationVar(&f.timeout, "timeout", fetch.DefaultTimeout, "délai maximal par site")
+	fs.IntVar(&f.max, "max", input.DefaultMaxTargets, "nombre maximal de cibles par lot")
+	fs.StringVar(&f.file, "file", "", "fichier d'URL, une par ligne (- pour l'entrée standard)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
+		return exitUsage
+	}
+	if f.format != "json" {
+		fmt.Fprintf(stderr, "format %q pas encore disponible (seul json l'est)\n", f.format)
+		return exitUsage
+	}
+	if f.concurrency < 1 || f.concurrency > maxConcurrency {
+		fmt.Fprintf(stderr, "--concurrency doit être entre 1 et %d\n", maxConcurrency)
+		return exitUsage
+	}
+	if f.timeout <= 0 || f.max < 1 {
+		fmt.Fprintln(stderr, "--timeout et --max doivent être positifs")
+		return exitUsage
+	}
+
+	src, closeSrc, err := openInput(f.file, fs.Args(), stdin)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitUsage
+	}
+	parsed, err := input.Parse(src, f.max)
+	closeSrc()
+	if err != nil {
+		fmt.Fprintf(stderr, "lecture de la liste : %v\n", err)
+		return exitUsage
+	}
+	if len(parsed.Targets) == 0 && len(parsed.Errors) == 0 {
+		fmt.Fprint(stderr, "aucune cible à analyser\n\n"+usage)
+		return exitUsage
+	}
+
+	rep := checkAll(ctx, parsed, fetch.Options{Timeout: f.timeout}, f.concurrency)
+
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(rep); err != nil {
+		fmt.Fprintf(stderr, "écriture du résultat : %v\n", err)
+		return exitUsage
+	}
+	for _, s := range rep.Sites {
+		if s.Status == statusError {
+			return exitIncomplete
+		}
+	}
+	return exitOK
+}
+
+// openInput combines --file and positional arguments into one reader.
+func openInput(file string, args []string, stdin io.Reader) (io.Reader, func(), error) {
+	var readers []io.Reader
+	closeFn := func() {}
+	switch file {
+	case "":
+	case "-":
+		readers = append(readers, stdin)
+	default:
+		fh, err := os.Open(file)
+		if err != nil {
+			return nil, nil, fmt.Errorf("ouverture de %s : %w", file, err)
+		}
+		readers = append(readers, fh, strings.NewReader("\n"))
+		closeFn = func() { fh.Close() }
+	}
+	if len(args) > 0 {
+		readers = append(readers, strings.NewReader(strings.Join(args, "\n")))
+	}
+	if len(readers) == 0 {
+		return nil, nil, errors.New("aucune cible : donnez des URL ou --file")
+	}
+	return io.MultiReader(readers...), closeFn, nil
+}
+
+// report is the JSON document written by check. It will move to
+// internal/report with the CSV and table formats.
+type report struct {
+	CheckedAt  time.Time    `json:"checked_at"`
+	Duplicates int          `json:"duplicates_ignored"`
+	Sites      []siteReport `json:"sites"`
+}
+
+type siteReport struct {
+	Line       int            `json:"line"`
+	Input      string         `json:"input"`
+	Target     string         `json:"target,omitempty"`
+	ServerName string         `json:"server_name,omitempty"`
+	Status     string         `json:"status"`
+	Error      *errorReport   `json:"error,omitempty"`
+	RemoteAddr string         `json:"remote_addr,omitempty"`
+	TLSVersion string         `json:"tls_version,omitempty"`
+	Cipher     string         `json:"cipher_suite,omitempty"`
+	DurationMS int64          `json:"duration_ms"`
+	Chain      *analyze.Chain `json:"chain,omitempty"`
+}
+
+type errorReport struct {
+	Kind    string `json:"kind"`
+	Message string `json:"message"`
+	Detail  string `json:"detail,omitempty"`
+}
+
+// checkAll fetches every target with a bounded worker pool. Sites are
+// reported in input order, input errors included.
+func checkAll(ctx context.Context, parsed input.Result, opts fetch.Options, workers int) report {
+	sites := make([]siteReport, len(parsed.Targets))
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for range min(workers, len(parsed.Targets)) {
+		wg.Go(func() {
+			for i := range jobs {
+				sites[i] = checkOne(ctx, parsed.Targets[i], opts)
+			}
+		})
+	}
+	for i := range parsed.Targets {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+
+	for _, le := range parsed.Errors {
+		sites = append(sites, siteReport{
+			Line:   le.Line,
+			Input:  le.Raw,
+			Status: statusError,
+			Error:  &errorReport{Kind: kindInput, Message: le.Message, Detail: string(le.Code)},
+		})
+	}
+	sortByLine(sites)
+	return report{CheckedAt: time.Now().UTC(), Duplicates: parsed.Duplicates, Sites: sites}
+}
+
+func checkOne(ctx context.Context, t input.Target, opts fetch.Options) siteReport {
+	s := siteReport{Line: t.Line, Input: t.Raw, Target: t.Address(), ServerName: t.ServerName}
+	start := time.Now()
+	res, err := fetch.Fetch(ctx, t, opts)
+	s.DurationMS = time.Since(start).Milliseconds()
+	if err != nil {
+		s.Status = statusError
+		var fe *fetch.Error
+		if errors.As(err, &fe) {
+			s.Error = &errorReport{Kind: string(fe.Kind), Message: fe.Message(), Detail: fe.Err.Error()}
+		} else {
+			s.Error = &errorReport{Kind: "inconnu", Message: "erreur inattendue", Detail: err.Error()}
+		}
+		return s
+	}
+	ch := analyze.Analyze(res.Certificates)
+	s.Status = statusRead
+	s.RemoteAddr = res.RemoteAddr
+	s.TLSVersion = res.TLSVersion
+	s.Cipher = res.CipherSuite
+	s.Chain = &ch
+	return s
+}
+
+func sortByLine(s []siteReport) {
+	slices.SortStableFunc(s, func(a, b siteReport) int { return cmp.Compare(a.Line, b.Line) })
+}
