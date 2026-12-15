@@ -1,0 +1,5 @@
+/dist/
+/p256check
+/p256check.exe
+*.test
+*.out
