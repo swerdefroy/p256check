@@ -108,6 +108,18 @@ func TestAnalyzeOrderAndCompleteness(t *testing.T) {
 		if got.OrderOK {
 			t.Error("OrderOK = true for misordered chain")
 		}
+		if !got.EndsWithRoot || !inPath(got, 0, 1, 2) {
+			t.Errorf("path not rebuilt: %+v", got)
+		}
+	})
+	t.Run("extra certificate off path", func(t *testing.T) {
+		stray := testcert.X509(testcert.MustChain(t,
+			testcert.Spec{CommonName: "Autre racine", Key: testcert.P256},
+		))
+		got := Analyze([]*x509.Certificate{chain[0], chain[1], stray[0], chain[2]})
+		if !got.EndsWithRoot || !inPath(got, 0, 1, 3) || got.Certificates[2].InPath {
+			t.Errorf("in_path = %v", pathFlags(got))
+		}
 	})
 	t.Run("foreign issuer with same name", func(t *testing.T) {
 		other := testcert.X509(testcert.MustChain(t,
@@ -116,8 +128,8 @@ func TestAnalyzeOrderAndCompleteness(t *testing.T) {
 		))
 		// Same names, different keys: signature check must fail.
 		got := Analyze([]*x509.Certificate{chain[0], other[0]})
-		if got.OrderOK {
-			t.Error("OrderOK = true with an impostor intermediate")
+		if got.OrderOK || got.Certificates[1].InPath {
+			t.Error("impostor intermediate accepted as issuer")
 		}
 	})
 	t.Run("empty", func(t *testing.T) {
@@ -126,4 +138,28 @@ func TestAnalyzeOrderAndCompleteness(t *testing.T) {
 			t.Errorf("got %+v", got)
 		}
 	})
+	t.Run("self-signed leaf alone", func(t *testing.T) {
+		self := testcert.X509(testcert.MustChain(t, testcert.Spec{CommonName: "seul", Key: testcert.P384}))
+		got := Analyze(self)
+		if got.EndsWithRoot {
+			t.Error("a lone self-signed leaf is not a path to a root")
+		}
+	})
+}
+
+func pathFlags(ch Chain) []bool {
+	var out []bool
+	for _, c := range ch.Certificates {
+		out = append(out, c.InPath)
+	}
+	return out
+}
+
+func inPath(ch Chain, idx ...int) bool {
+	for _, i := range idx {
+		if !ch.Certificates[i].InPath {
+			return false
+		}
+	}
+	return true
 }

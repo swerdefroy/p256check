@@ -45,6 +45,10 @@ type Certificate struct {
 	SHA256             string    `json:"sha256"` // fingerprint of the DER, lowercase hex
 	IsCA               bool      `json:"is_ca"`
 	SelfSigned         bool      `json:"self_signed"`
+	// InPath reports that the certificate is on the issuance path built from
+	// the leaf through the presented certificates. Extra certificates sent by
+	// the server but not used by the path are false.
+	InPath bool `json:"in_path"`
 
 	Cert *x509.Certificate `json:"-"`
 }
@@ -55,7 +59,8 @@ type Chain struct {
 	// OrderOK reports that each certificate is issued (name and signature)
 	// by the next one in the list.
 	OrderOK bool `json:"order_ok"`
-	// EndsWithRoot reports that the last certificate is a self-signed CA.
+	// EndsWithRoot reports that the issuance path built from the leaf ends
+	// with a self-signed CA certificate.
 	EndsWithRoot bool `json:"ends_with_root"`
 }
 
@@ -90,11 +95,42 @@ func Analyze(certs []*x509.Certificate) Chain {
 		}
 		ch.Certificates = append(ch.Certificates, ac)
 	}
-	if n := len(ch.Certificates); n > 1 {
-		last := ch.Certificates[n-1]
-		ch.EndsWithRoot = last.SelfSigned && last.IsCA
-	}
+	ch.EndsWithRoot = markPath(ch.Certificates)
 	return ch
+}
+
+// markPath follows issuers from the leaf among the presented certificates,
+// in any order, setting InPath. Each certificate is used at most once, which
+// also stops loops. It returns true when the path ends with a self-signed CA
+// other than the leaf.
+func markPath(certs []Certificate) bool {
+	if len(certs) == 0 {
+		return false
+	}
+	certs[0].InPath = true
+	cur := 0
+	for {
+		if cur != 0 && certs[cur].SelfSigned {
+			return certs[cur].IsCA
+		}
+		next := -1
+		// Prefer the next certificate in the list, then any other one.
+		if cur+1 < len(certs) && !certs[cur+1].InPath && issuedBy(certs[cur].Cert, certs[cur+1].Cert) {
+			next = cur + 1
+		} else {
+			for j := range certs {
+				if j != cur && !certs[j].InPath && issuedBy(certs[cur].Cert, certs[j].Cert) {
+					next = j
+					break
+				}
+			}
+		}
+		if next < 0 {
+			return false
+		}
+		certs[next].InPath = true
+		cur = next
+	}
 }
 
 func describeKey(c *x509.Certificate) PublicKey {

@@ -20,6 +20,7 @@ import (
 	"p256check/internal/analyze"
 	"p256check/internal/fetch"
 	"p256check/internal/input"
+	"p256check/internal/rules"
 )
 
 // Exit codes (CLAUDE.md). exitNonCompliant will be used once rules give a verdict.
@@ -33,9 +34,6 @@ const (
 const (
 	maxConcurrency = 64
 	kindInput      = "saisie"
-	// statusRead is provisional until package rules gives a verdict.
-	statusRead  = "chaine_lue"
-	statusError = "erreur"
 )
 
 func main() {
@@ -66,10 +64,12 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 }
 
 const usage = `Usage :
-  p256check check [--format json] [--concurrency 8] [--timeout 10s] [--max 500] [--file urls.txt|-] [url ...]
+  p256check check [--format json] [--concurrency 8] [--timeout 10s] [--max 500]
+                  [--rules rules.json] [--file urls.txt|-] [url ...]
   p256check serve [--addr 127.0.0.1:8080]   (pas encore disponible)
 
-Codes de sortie : 0 tout est lu, 2 au moins une erreur, 3 erreur d'usage.
+Codes de sortie : 0 tout est conforme, 1 au moins un site non conforme,
+2 au moins un site à vérifier ou en erreur (et aucun non conforme), 3 erreur d'usage.
 `
 
 type checkFlags struct {
@@ -78,6 +78,7 @@ type checkFlags struct {
 	timeout     time.Duration
 	max         int
 	file        string
+	rules       string
 }
 
 func runCheck(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -89,6 +90,7 @@ func runCheck(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	fs.DurationVar(&f.timeout, "timeout", fetch.DefaultTimeout, "délai maximal par site")
 	fs.IntVar(&f.max, "max", input.DefaultMaxTargets, "nombre maximal de cibles par lot")
 	fs.StringVar(&f.file, "file", "", "fichier d'URL, une par ligne (- pour l'entrée standard)")
+	fs.StringVar(&f.rules, "rules", "", "fichier de règles JSON remplaçant les règles intégrées")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return exitOK
@@ -108,6 +110,12 @@ func runCheck(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return exitUsage
 	}
 
+	cfg, err := loadRules(f.rules)
+	if err != nil {
+		fmt.Fprintf(stderr, "règles invalides : %v\n", err)
+		return exitUsage
+	}
+
 	src, closeSrc, err := openInput(f.file, fs.Args(), stdin)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -124,7 +132,7 @@ func runCheck(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return exitUsage
 	}
 
-	rep := checkAll(ctx, parsed, fetch.Options{Timeout: f.timeout}, f.concurrency)
+	rep := checkAll(ctx, cfg, parsed, fetch.Options{Timeout: f.timeout}, f.concurrency)
 
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
@@ -132,12 +140,25 @@ func runCheck(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		fmt.Fprintf(stderr, "écriture du résultat : %v\n", err)
 		return exitUsage
 	}
-	for _, s := range rep.Sites {
-		if s.Status == statusError {
-			return exitIncomplete
-		}
+	return exitCode(rep.Summary)
+}
+
+func loadRules(path string) (*rules.Config, error) {
+	if path == "" {
+		return rules.Default()
 	}
-	return exitOK
+	return rules.Load(path)
+}
+
+func exitCode(sum map[rules.Status]int) int {
+	switch {
+	case sum[rules.StatusNonCompliant] > 0:
+		return exitNonCompliant
+	case sum[rules.StatusToVerify] > 0 || sum[rules.StatusError] > 0:
+		return exitIncomplete
+	default:
+		return exitOK
+	}
 }
 
 // openInput combines --file and positional arguments into one reader.
@@ -168,18 +189,32 @@ func openInput(file string, args []string, stdin io.Reader) (io.Reader, func(), 
 // report is the JSON document written by check. It will move to
 // internal/report with the CSV and table formats.
 type report struct {
-	CheckedAt  time.Time    `json:"checked_at"`
-	Duplicates int          `json:"duplicates_ignored"`
-	Sites      []siteReport `json:"sites"`
+	CheckedAt  time.Time            `json:"checked_at"`
+	Rules      rulesReport          `json:"rules"`
+	Summary    map[rules.Status]int `json:"summary"`
+	Duplicates int                  `json:"duplicates_ignored"`
+	Sites      []siteReport         `json:"sites"`
+}
+
+type rulesReport struct {
+	Deadline rules.Date `json:"deadline"`
+	DaysLeft int        `json:"days_left"`
+	Source   string     `json:"source"`
 }
 
 type siteReport struct {
-	Line       int            `json:"line"`
-	Input      string         `json:"input"`
-	Target     string         `json:"target,omitempty"`
-	ServerName string         `json:"server_name,omitempty"`
-	Status     string         `json:"status"`
-	Error      *errorReport   `json:"error,omitempty"`
+	Line       int          `json:"line"`
+	Input      string       `json:"input"`
+	Target     string       `json:"target,omitempty"`
+	ServerName string       `json:"server_name,omitempty"`
+	Status     rules.Status `json:"status"`
+	Error      *errorReport `json:"error,omitempty"`
+	// Verdict details, absent on error.
+	ForbiddenCACount int             `json:"forbidden_ca_count"`
+	Reasons          []rules.Finding `json:"reasons,omitempty"`
+	Warnings         []rules.Finding `json:"warnings,omitempty"`
+	CAKeys           []rules.CAKey   `json:"ca_keys,omitempty"`
+
 	RemoteAddr string         `json:"remote_addr,omitempty"`
 	TLSVersion string         `json:"tls_version,omitempty"`
 	Cipher     string         `json:"cipher_suite,omitempty"`
@@ -195,14 +230,14 @@ type errorReport struct {
 
 // checkAll fetches every target with a bounded worker pool. Sites are
 // reported in input order, input errors included.
-func checkAll(ctx context.Context, parsed input.Result, opts fetch.Options, workers int) report {
+func checkAll(ctx context.Context, cfg *rules.Config, parsed input.Result, opts fetch.Options, workers int) report {
 	sites := make([]siteReport, len(parsed.Targets))
 	jobs := make(chan int)
 	var wg sync.WaitGroup
 	for range min(workers, len(parsed.Targets)) {
 		wg.Go(func() {
 			for i := range jobs {
-				sites[i] = checkOne(ctx, parsed.Targets[i], opts)
+				sites[i] = checkOne(ctx, cfg, parsed.Targets[i], opts)
 			}
 		})
 	}
@@ -216,21 +251,35 @@ func checkAll(ctx context.Context, parsed input.Result, opts fetch.Options, work
 		sites = append(sites, siteReport{
 			Line:   le.Line,
 			Input:  le.Raw,
-			Status: statusError,
+			Status: rules.StatusError,
 			Error:  &errorReport{Kind: kindInput, Message: le.Message, Detail: string(le.Code)},
 		})
 	}
 	sortByLine(sites)
-	return report{CheckedAt: time.Now().UTC(), Duplicates: parsed.Duplicates, Sites: sites}
+
+	now := time.Now().UTC()
+	sum := map[rules.Status]int{
+		rules.StatusCompliant: 0, rules.StatusNonCompliant: 0, rules.StatusToVerify: 0, rules.StatusError: 0,
+	}
+	for _, s := range sites {
+		sum[s.Status]++
+	}
+	return report{
+		CheckedAt:  now,
+		Rules:      rulesReport{Deadline: cfg.Deadline, DaysLeft: cfg.DaysLeft(now), Source: cfg.Source},
+		Summary:    sum,
+		Duplicates: parsed.Duplicates,
+		Sites:      sites,
+	}
 }
 
-func checkOne(ctx context.Context, t input.Target, opts fetch.Options) siteReport {
+func checkOne(ctx context.Context, cfg *rules.Config, t input.Target, opts fetch.Options) siteReport {
 	s := siteReport{Line: t.Line, Input: t.Raw, Target: t.Address(), ServerName: t.ServerName}
 	start := time.Now()
 	res, err := fetch.Fetch(ctx, t, opts)
 	s.DurationMS = time.Since(start).Milliseconds()
 	if err != nil {
-		s.Status = statusError
+		s.Status = rules.StatusError
 		var fe *fetch.Error
 		if errors.As(err, &fe) {
 			s.Error = &errorReport{Kind: string(fe.Kind), Message: fe.Message(), Detail: fe.Err.Error()}
@@ -240,7 +289,12 @@ func checkOne(ctx context.Context, t input.Target, opts fetch.Options) siteRepor
 		return s
 	}
 	ch := analyze.Analyze(res.Certificates)
-	s.Status = statusRead
+	v := cfg.Evaluate(ch)
+	s.Status = v.Status
+	s.ForbiddenCACount = v.ForbiddenCACount
+	s.Reasons = v.Reasons
+	s.Warnings = v.Warnings
+	s.CAKeys = v.CAKeys
 	s.RemoteAddr = res.RemoteAddr
 	s.TLSVersion = res.TLSVersion
 	s.Cipher = res.CipherSuite
