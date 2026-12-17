@@ -14,7 +14,7 @@
     total: 0,
     running: false,
     controller: null,
-    sort: { key: "status", dir: 1 },
+    sort: { key: "chain", dir: 1 },
     shown: new Set(STATUSES),
     expanded: new Set(),
     aia: undefined, // from /api/info
@@ -38,15 +38,17 @@
     return e;
   }
 
-  function statusBadge(status) {
-    return el("span", { class: `badge st-${status}` },
-      el("span", { class: "sym", "aria-hidden": "true", text: S.statusSymbol[status] || "·" }),
-      " ", S.status[status] || status);
-  }
-
   function formatDate(iso) {
     const d = new Date(iso);
     return isNaN(d) ? iso : d.toLocaleDateString("fr-FR");
+  }
+
+  // Short key label for the chain pills: "P-256", "RSA 2048", "Ed25519".
+  function shortKey(pk) {
+    if (!pk) return "?";
+    if (pk.curve) return pk.curve;
+    if (pk.bits) return `${pk.algorithm} ${pk.bits}`;
+    return pk.algorithm;
   }
 
   function keyLabel(pk) {
@@ -188,12 +190,12 @@
 
   // ---- table -------------------------------------------------------------
 
+  // The chain column sorts by status first (worst first), then by the number
+  // of forbidden CA keys.
   const COLUMNS = [
     { key: "site", label: () => S.col.site, value: (s) => s.input.toLowerCase() },
-    { key: "status", label: () => S.col.status, value: (s) => STATUS_ORDER[s.status] ?? 9 },
-    { key: "forbidden", label: () => S.col.forbidden, value: (s) => s.forbidden_ca_count, num: true },
+    { key: "chain", label: () => S.col.chain, value: (s) => (STATUS_ORDER[s.status] ?? 9) * 1000 - (s.forbidden_ca_count || 0) },
     { key: "root", label: () => S.col.root, value: (s) => (s.chain ? s.chain.root_status || "" : "~") },
-    { key: "duration", label: () => S.col.duration, value: (s) => s.duration_ms, num: true },
   ];
 
   function renderHead() {
@@ -222,18 +224,24 @@
     box.replaceChildren();
     const counts = {};
     for (const s of state.report.sites) counts[s.status] = (counts[s.status] || 0) + 1;
+    // Toggle buttons: aria-pressed carries the state for assistive
+    // technologies; the look (filled vs. hollow and struck) for everyone else.
     for (const st of STATUSES) {
-      const id = `f-${st}`;
-      box.append(el("span", { class: "filter" },
-        el("input", {
-          type: "checkbox", id, checked: state.shown.has(st),
-          onchange: (e) => {
-            if (e.target.checked) state.shown.add(st);
-            else state.shown.delete(st);
-            render();
-          },
-        }),
-        el("label", { for: id }, statusBadge(st), ` (${counts[st] || 0})`)));
+      const on = state.shown.has(st);
+      box.append(el("button", {
+        type: "button",
+        id: `f-${st}`,
+        class: `badge filter-toggle st-${st}${on ? "" : " off"}`,
+        "aria-pressed": on ? "true" : "false",
+        onclick: () => {
+          if (state.shown.has(st)) state.shown.delete(st);
+          else state.shown.add(st);
+          render();
+          $(`f-${st}`).focus();
+        },
+      },
+      el("span", { class: "sym", "aria-hidden": "true", text: S.statusSymbol[st] }),
+      " ", S.status[st], el("span", { class: "count", text: ` ${counts[st] || 0}` })));
     }
   }
 
@@ -271,19 +279,58 @@
       },
     }, el("span", { "aria-hidden": "true", text: open ? "▾" : "▸" }));
 
-    const siteCell = el("th", { scope: "row", class: "site" }, toggle, " ",
+    // The status stays readable without colour: symbol + hidden text.
+    const siteCell = el("th", { scope: "row", class: "site" }, toggle,
+      el("span", { class: `st-sym st-${s.status}`, title: S.status[s.status] },
+        el("span", { "aria-hidden": "true", text: S.statusSymbol[s.status] || "·" }),
+        el("span", { class: "visually-hidden", text: S.status[s.status] || s.status })),
+      " ",
       el("span", { class: "input-text", text: s.input }),
       s.target && s.target !== s.input ? el("span", { class: "target", text: s.target }) : null);
     const root = s.chain ? (S.rootStatus[s.chain.root_status] || s.chain.root_status || "") : "";
     const row = el("tr", { class: `row st-${s.status}` },
       siteCell,
-      el("td", {}, statusBadge(s.status)),
-      el("td", { class: "num", text: s.error ? "—" : String(s.forbidden_ca_count) }),
-      el("td", { text: root }),
-      el("td", { class: "num", text: S.ms(s.duration_ms) }));
+      el("td", { class: "chain-cell" }, chainPills(s)),
+      el("td", { class: "root", text: root }));
     if (!open) return [row];
     return [row, el("tr", { class: "detail", id: detailId },
       el("td", { colspan: String(COLUMNS.length) }, siteDetail(s)))];
+  }
+
+  // One pill per CA certificate on the retained path, from the issuing CA to
+  // the root, coloured and marked by the rule's verdict on its public key.
+  // CA keys off the path that are forbidden are appended, dashed.
+  function chainPills(s) {
+    if (s.error) {
+      return el("span", { class: "chain-error" },
+        el("span", { "aria-hidden": "true", text: `${S.statusSymbol.erreur} ` }), s.error.message);
+    }
+    if (!s.chain) return null;
+    const certs = new Map(s.chain.certificates.map((c) => [c.index, c]));
+    const keys = (s.ca_keys || []).slice().sort((a, b) => a.cert_index - b.cert_index);
+    const pill = (k, offPath) => {
+      const c = certs.get(k.cert_index) || {};
+      const cls = k.result === "interdite" ? "bad" : k.result === "inattendue" ? "warn" : "ok";
+      const sym = cls === "bad" ? "✖" : cls === "warn" ? "?" : "";
+      const name = c.subject_cn || c.subject || "";
+      const verdict = S.keyResult[k.result] || k.result;
+      return el("li", {
+        class: `pill pill-${cls}${offPath ? " pill-off" : ""}`,
+        title: `${name} : ${keyLabel(c.public_key)}, ${verdict}${offPath ? ` (${S.offPathKey})` : ""}`,
+      },
+      sym ? el("span", { class: "pill-sym", "aria-hidden": "true", text: sym }) : null,
+      shortKey(c.public_key),
+      el("span", { class: "visually-hidden", text: ` (${name}, ${verdict}${offPath ? `, ${S.offPathKey}` : ""})` }));
+    };
+    const items = keys.filter((k) => k.in_path).map((k) => pill(k, false));
+    const status = s.chain.root_status;
+    if (status && status !== "racine_chrome") {
+      items.push(el("li", { class: "pill pill-unknown", title: S.rootStatus[status] || status },
+        el("span", { "aria-hidden": "true", text: "?" }),
+        el("span", { class: "visually-hidden", text: S.rootStatus[status] || status })));
+    }
+    const off = keys.filter((k) => !k.in_path && k.result === "interdite").map((k) => pill(k, true));
+    return el("ol", { class: "pills", "aria-label": S.chainPillsLabel }, items, off);
   }
 
   function findingList(title, items, cls) {

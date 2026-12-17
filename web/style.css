@@ -100,8 +100,17 @@ progress { width: 12rem; }
 .results-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
 .exports { display: flex; gap: 0.5rem; }
 .filters { border: none; padding: 0; margin: 0.75rem 0; }
-.filters legend { float: left; margin-right: 0.75rem; color: var(--muted); }
-.filter { display: inline-flex; align-items: center; gap: 0.25rem; margin-right: 1rem; }
+.filters legend { float: left; margin-right: 0.75rem; color: var(--muted); line-height: 1.9; }
+#filters { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+/* Status filters: filled when shown, hollow, dashed and struck when hidden. */
+button.filter-toggle { padding: 0.15rem 0.7rem; font-size: 0.9rem; cursor: pointer; }
+button.filter-toggle .count { font-weight: normal; opacity: 0.8; }
+button.filter-toggle.off {
+  background: transparent; color: var(--muted); border-style: dashed; opacity: 0.7;
+  text-decoration: line-through;
+}
+button.filter-toggle.off .sym { text-decoration: none; }
+button.filter-toggle:hover { filter: brightness(0.95); }
 
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--border); vertical-align: top; }
@@ -111,7 +120,41 @@ button.sort { border: none; background: none; padding: 0; font-weight: 600; }
 button.toggle { border: none; background: none; padding: 0 0.3rem; font-size: 1rem; }
 th.site { font-weight: normal; overflow-wrap: anywhere; }
 .input-text { font-weight: 600; }
-.target { display: block; color: var(--muted); font-size: 0.85rem; margin-left: 1.6rem; }
+.target { display: block; color: var(--muted); font-size: 0.85rem; margin-left: 3rem; }
+td.root { white-space: nowrap; color: var(--muted); }
+
+/* Status symbol in front of the site; the row also gets a coloured edge. */
+.st-sym { display: inline-block; width: 1.3rem; text-align: center; font-weight: 700; }
+.st-sym.st-conforme { color: var(--ok); }
+.st-sym.st-non_conforme { color: var(--bad); }
+.st-sym.st-a_verifier { color: var(--warn); }
+.st-sym.st-erreur { color: var(--err); }
+tr.row > th.site { border-left: 4px solid transparent; }
+tr.row.st-conforme > th.site { border-left-color: var(--ok); }
+tr.row.st-non_conforme > th.site { border-left-color: var(--bad); }
+tr.row.st-a_verifier > th.site { border-left-color: var(--warn); }
+tr.row.st-erreur > th.site { border-left-color: var(--err); }
+
+/* CA chain pills joined by a line, from issuing CA to root. */
+ol.pills { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; row-gap: 0.35rem; }
+.pill {
+  position: relative; display: inline-flex; align-items: center;
+  padding: 0.05rem 0.65rem; border: 1.5px solid currentColor; border-radius: 999px;
+  font-size: 0.85rem; font-weight: 600; white-space: nowrap;
+}
+.pill + .pill { margin-left: 1.4rem; }
+.pill + .pill::before {
+  content: ""; position: absolute; left: calc(-1.4rem - 1.5px); top: 50%; width: 1.4rem;
+  border-top: 3px solid var(--fg); transform: translateY(-50%);
+}
+.pill-sym { margin-right: 0.3rem; }
+.pill-ok { color: var(--ok); background: var(--ok-bg); }
+.pill-bad { color: var(--bad); background: var(--bad-bg); }
+.pill-warn { color: var(--warn); background: var(--warn-bg); }
+.pill-unknown { color: var(--err); background: var(--err-bg); border-style: dashed; }
+.pill-off { border-style: dashed; opacity: 0.8; }
+.pill-off::before { border-top-style: dotted !important; }
+.chain-error { color: var(--muted); }
 
 .badge {
   display: inline-flex; align-items: center; gap: 0.2rem;
@@ -168,9 +211,11 @@ ol.certs { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.6rem; 
 @media (max-width: 700px) {
   body { padding: 0.75rem; }
   th, td { padding: 0.35rem 0.3rem; }
-  /* Root and duration stay available in the detail and the exports. */
-  #table tr > :nth-child(4), #table tr > :nth-child(5) { display: none; }
+  /* The root status stays available in the chain pills, detail and exports. */
+  #table tr > :nth-child(3) { display: none; }
   .target { margin-left: 0; }
+  .pill + .pill { margin-left: 0.9rem; }
+  .pill + .pill::before { left: calc(-0.9rem - 1.5px); width: 0.9rem; }
   .detail-inner { padding: 0.25rem 0 0.5rem; }
   .cert-fields { grid-template-columns: 1fr; }
 }
