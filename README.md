@@ -32,15 +32,31 @@ Chaque verdict est accompagné de **raisons** et d'**avertissements**, sous form
 
 ## Installation
 
-Sous Windows, copiez `p256check.exe` où vous voulez. Pour le compiler vous-même, avec Go 1.27 ou plus récent :
+Téléchargez le binaire de votre système dans les [releases GitHub](https://github.com/swerdefroy/p256check/releases), avec son fichier `.sha256` pour vérifier l'empreinte :
+
+| Système | Fichier |
+|---|---|
+| Windows 64 bits | `p256check.exe` |
+| Linux x86-64 / ARM 64 bits | `p256check-linux-amd64` / `p256check-linux-arm64` |
+| macOS Intel / Apple Silicon | `p256check-darwin-amd64` / `p256check-darwin-arm64` |
+
+Sous Linux et macOS, rendez le fichier exécutable (`chmod +x`). Sous macOS, le binaire n'est pas signé par un développeur Apple : levez le blocage du fichier téléchargé avec `xattr -d com.apple.quarantine <fichier>`.
+
+### Compiler soi-même
+
+Avec Go 1.27 ou plus récent, depuis la racine du dépôt :
 
 ```powershell
-powershell -File scripts/build_windows.ps1
+powershell -File scripts/build.ps1
 ```
 
-Le binaire est créé dans `dist/p256check.exe`, avec son empreinte dans `dist/p256check.exe.sha256`.
+Le script compile les 5 binaires ci-dessus dans `dist/`, chacun avec son fichier `.sha256`. La version inscrite dans le binaire vient de `git describe` : compilez depuis un tag (`v0.2.0`…) avec un arbre de travail propre pour obtenir une version sans suffixe. Pour une partie des plateformes seulement :
 
-Sur les autres systèmes, compilez avec `go build ./cmd/p256check`. Il n'y a pas encore de binaire macOS ou Linux distribué.
+```powershell
+powershell -File scripts/build.ps1 -Targets windows/amd64,linux/amd64
+```
+
+Sous Linux ou macOS, le script fonctionne avec PowerShell 7 (`pwsh scripts/build.ps1`), ou compilez directement avec `go build ./cmd/p256check`.
 
 ## Saisie des sites
 
@@ -162,7 +178,7 @@ go run ./scripts/update_roots
 ```
 
 ```powershell
-powershell -File scripts/build_windows.ps1
+powershell -File scripts/build.ps1
 ```
 
 Le script vérifie la liste avant de l'écrire et refuse une version plus ancienne que celle déjà présente (sauf avec `-force`). L'option `-ref` permet de choisir une branche, un tag ou un commit Chromium.
